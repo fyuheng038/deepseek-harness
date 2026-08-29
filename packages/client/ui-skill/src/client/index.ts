@@ -27,7 +27,8 @@
  * with an aborted signal just returns early.
  *
  * This browser half also owns the `skill` keyed toolview: a replay-stable
- * accent row derived only from each logged call/result slice.
+ * accent row derived only from each logged call/result slice — and the
+ * Settings Skills page, a read-only listing of the current session's catalog.
  */
 // Type-only: the carrier types, the forwarded Host-event face and the ctx.remote merge.
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
@@ -39,7 +40,11 @@ import type { InputTriggerServiceContract, InputTriggerSource } from '@deepseek-
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 // Type-only: pulls the SlotRegistry service merge (ctx.slots).
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+// Type-only: pulls the settings shell's SlotMap merge (the 'settings.section' entry).
+import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import { SkillRow } from './SkillRow.tsx'
+import { SkillsSection } from './SkillsSection.tsx'
+import type { SkillsSectionInjected } from './SkillsSection.tsx'
 import { en, NS, zh, type SkillKey } from './locales.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
@@ -61,7 +66,8 @@ interface CatalogFetch {
 export const inject = ['inputTriggers', 'connection', 'sessions', 'slots', 'locale', 'remote', 'remote.skills']
 
 /**
- * Client plugin body: register the '/' source, dictionaries, and keyed tool row.
+ * Client plugin body: register the '/' source, dictionaries, keyed tool row,
+ * and the Settings Skills section.
  * @param ctx - client root context.
  */
 export function apply(ctx: ClientContext): void {
@@ -106,8 +112,8 @@ export function apply(ctx: ClientContext): void {
     fetches.set(sessionId, entry)
     promise.then(
       // Settled snapshot backs the synchronous lexicon reads.
-      (skills) => {
-        entry.settled = skills
+      (list) => {
+        entry.settled = list
         notifyLexicon(sessionId)
       },
       // A failed fetch must not poison the key: the next consumer retries.
@@ -134,15 +140,36 @@ export function apply(ctx: ClientContext): void {
   // locale service's own fallback ladder; candidate-time reads stay plain text.
   const t = ctx.locale.bind(NS)
 
+  // Settings Skills page: list the active session's catalog. The page is
+  // read-only (no host change), and reuses the session catalog the '/' source
+  // already fetches, so the inject face is a stable thunk that never changes
+  // identity (a non-stable arrow would re-run the section's load effect).
+  const settingsInjected = (): SkillsSectionInjected => ({
+    fetchSkills: async (): Promise<readonly SkillEntry[]> => {
+      const sessionId = sessions.list.getSnapshot().current
+      if (sessionId === undefined) return []
+      return fetchCatalog(sessionId)
+    },
+    t,
+  })
+
+  ctx.slots.inject('settings.section', () => ctx.slots.register({
+    name: 'settings.section',
+    id: 'skills',
+    order: 18,
+    label: () => t('settings.nav'),
+    inject: settingsInjected,
+  }, SkillsSection))
+
   const source: InputTriggerSource = {
     trigger: '/',
     name: 'skill',
     order: 2,
     async candidates(session, { query, signal }) {
-      const skills = await fetchCatalog(session.sessionId)
+      const list = await fetchCatalog(session.sessionId)
       // Superseded keystroke: the shared fetch stays warm, this caller yields.
       if (signal.aborted) return []
-      return skills
+      return list
         .filter(skill => skill.name.startsWith(query))
         .map(skill => ({
           name: skill.name,
